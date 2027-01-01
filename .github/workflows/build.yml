@@ -1,9 +1,11 @@
-# Fills a draft release. Started by `bun run release build` in the Metaloot repository.
+# Build machines for Metaloot Desktop, started by `bun run release build` in the Metaloot
+# repository. Downloads live on https://downloads.metaloot.app (the metaloot-builds R2 bucket).
 #
-# apps      builds the Windows and Linux apps from the source archive in the draft
-# archives  repacks the signed Mac apps from the draft's disk images as update ZIPs
+# apps      builds the Windows and Linux apps from a source archive that exists only during the run
+# archives  repacks the signed Mac apps from the uploaded disk images as update ZIPs
 #
-# Neither needs signing credentials. Nothing here publishes a release.
+# There are no Apple credentials here. Uploaded files are not offered to anyone until the
+# website is promoted with their checksums.
 name: Build
 run-name: Build ${{ inputs.version }} ${{ inputs.part }} (${{ inputs.id }})
 
@@ -17,15 +19,17 @@ on:
         options: [apps, archives]
         required: true
       id:
-        description: Lets the release script find its run
-        required: false
+        description: Finds this run and its source archive
+        required: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
-  GH_TOKEN: ${{ github.token }}
-  GH_REPO: ${{ github.repository }}
+  R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+  R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+  R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  ID: ${{ inputs.id }}
   VERSION: ${{ inputs.version }}
 
 defaults:
@@ -45,11 +49,27 @@ jobs:
           - { platform: win, runner: windows-latest, file: win-x64.exe }
           - { platform: linux, runner: ubuntu-latest, file: linux-x86_64.AppImage }
     steps:
+      - name: Set up R2
+        run: |
+          cat > "$RUNNER_TEMP/r2.sh" <<'SH'
+          r2() {
+            curl -sSf --retry 3 --aws-sigv4 aws:amz:auto:s3 -u "$R2_ACCESS_KEY_ID:$R2_SECRET_ACCESS_KEY" "$@"
+          }
+          fetch() { r2 -o "$2" "$R2_ENDPOINT/metaloot-builds/$1"; }
+          store() {
+            r2 -T "$1" -H "x-amz-content-sha256: UNSIGNED-PAYLOAD" \
+              -H "Content-MD5: $(openssl dgst -md5 -binary "$1" | base64)" \
+              -H "Content-Type: application/octet-stream" \
+              -H "Cache-Control: public, max-age=31536000, immutable" \
+              "$R2_ENDPOINT/metaloot-builds/$2"
+          }
+          SH
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
       - run: |
-          gh release download "v$VERSION" --pattern source.tgz
+          . "$RUNNER_TEMP/r2.sh"
+          fetch "source/$(printf %s "$ID$R2_SECRET_ACCESS_KEY" | openssl dgst -sha256 | sed 's/.*= *//').tgz" source.tgz
           tar -xzf source.tgz
       - run: bun install --frozen-lockfile
         working-directory: desktop
@@ -78,7 +98,9 @@ jobs:
           code=0
           timeout 15 xvfb-run -a ./build/linux-unpacked/metaloot-desktop || code=$?
           [ "$code" = 124 ] || { echo "Metaloot exited with $code"; exit 1; }
-      - run: gh release upload "v$VERSION" "build/Metaloot-$VERSION-${{ matrix.file }}" --clobber
+      - run: |
+          . "$RUNNER_TEMP/r2.sh"
+          store "build/Metaloot-$VERSION-${{ matrix.file }}" "v$VERSION/Metaloot-$VERSION-${{ matrix.file }}"
         working-directory: desktop
 
   archives:
@@ -91,9 +113,25 @@ jobs:
       matrix:
         arch: [arm64, x64]
     steps:
+      - name: Set up R2
+        run: |
+          cat > "$RUNNER_TEMP/r2.sh" <<'SH'
+          r2() {
+            curl -sSf --retry 3 --aws-sigv4 aws:amz:auto:s3 -u "$R2_ACCESS_KEY_ID:$R2_SECRET_ACCESS_KEY" "$@"
+          }
+          fetch() { r2 -o "$2" "$R2_ENDPOINT/metaloot-builds/$1"; }
+          store() {
+            r2 -T "$1" -H "x-amz-content-sha256: UNSIGNED-PAYLOAD" \
+              -H "Content-MD5: $(openssl dgst -md5 -binary "$1" | base64)" \
+              -H "Content-Type: application/octet-stream" \
+              -H "Cache-Control: public, max-age=31536000, immutable" \
+              "$R2_ENDPOINT/metaloot-builds/$2"
+          }
+          SH
       - run: |
+          . "$RUNNER_TEMP/r2.sh"
           name="Metaloot-$VERSION-mac-${{ matrix.arch }}"
-          gh release download "v$VERSION" --pattern "$name.dmg"
+          fetch "v$VERSION/$name.dmg" "$name.dmg"
           codesign --verify --verbose=2 "$name.dmg"
           hdiutil attach -nobrowse -readonly -mountpoint volume "$name.dmg"
           ditto volume/Metaloot.app Metaloot.app
@@ -102,4 +140,4 @@ jobs:
           xcrun stapler staple Metaloot.app
           codesign --verify --strict --deep Metaloot.app
           ditto -c -k --keepParent Metaloot.app "$name.zip"
-          gh release upload "v$VERSION" "$name.zip" --clobber
+          store "$name.zip" "v$VERSION/$name.zip"
