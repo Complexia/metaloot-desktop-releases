@@ -39,6 +39,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { platform: win, runner: windows-latest, file: win-x64.exe }
@@ -86,6 +87,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         arch: [arm64, x64]
     steps:
