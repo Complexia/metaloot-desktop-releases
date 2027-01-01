@@ -26,9 +26,6 @@ permissions:
   contents: read
 
 env:
-  R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-  R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-  R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   ID: ${{ inputs.id }}
   VERSION: ${{ inputs.version }}
 
@@ -67,7 +64,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
-      - run: |
+      - env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
           . "$RUNNER_TEMP/r2.sh"
           fetch "source/$(printf %s "$ID$R2_SECRET_ACCESS_KEY" | openssl dgst -sha256 | sed 's/.*= *//').tgz" source.tgz
           tar -xzf source.tgz
@@ -98,7 +99,11 @@ jobs:
           code=0
           timeout 15 xvfb-run -a ./build/linux-unpacked/metaloot-desktop || code=$?
           [ "$code" = 124 ] || { echo "Metaloot exited with $code"; exit 1; }
-      - run: |
+      - env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
           . "$RUNNER_TEMP/r2.sh"
           store "build/Metaloot-$VERSION-${{ matrix.file }}" "v$VERSION/Metaloot-$VERSION-${{ matrix.file }}"
         working-directory: desktop
@@ -128,7 +133,11 @@ jobs:
               "$R2_ENDPOINT/metaloot-builds/$2"
           }
           SH
-      - run: |
+      - env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
           . "$RUNNER_TEMP/r2.sh"
           name="Metaloot-$VERSION-mac-${{ matrix.arch }}"
           fetch "v$VERSION/$name.dmg" "$name.dmg"
