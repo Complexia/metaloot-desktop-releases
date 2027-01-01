@@ -1,0 +1,103 @@
+# Fills a draft release. Started by `bun run release build` in the Metaloot repository.
+#
+# apps      builds the Windows and Linux apps from the source archive in the draft
+# archives  repacks the signed Mac apps from the draft's disk images as update ZIPs
+#
+# Neither needs signing credentials. Nothing here publishes a release.
+name: Build
+run-name: Build ${{ inputs.version }} ${{ inputs.part }} (${{ inputs.id }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+      part:
+        type: choice
+        options: [apps, archives]
+        required: true
+      id:
+        description: Lets the release script find its run
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  VERSION: ${{ inputs.version }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  apps:
+    if: inputs.part == 'apps'
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - { platform: win, runner: windows-latest, file: win-x64.exe }
+          - { platform: linux, runner: ubuntu-latest, file: linux-x86_64.AppImage }
+    steps:
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: |
+          gh release download "v$VERSION" --pattern source.tgz
+          tar -xzf source.tgz
+      - run: bun install --frozen-lockfile
+        working-directory: desktop
+      - run: bun run test
+        working-directory: desktop
+      - run: bun run package --${{ matrix.platform }} --x64
+        working-directory: desktop
+      # The packaged app has to open and stay open.
+      - name: Start the app on Windows
+        if: matrix.platform == 'win'
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          $app = Start-Process build/win-unpacked/Metaloot.exe -PassThru
+          Start-Sleep 15
+          if ($app.HasExited) { throw "Metaloot exited with $($app.ExitCode)" }
+          $app.Refresh()
+          "Window: $($app.MainWindowTitle)"
+          if (-not $app.MainWindowTitle) { throw "Metaloot opened no window" }
+          Stop-Process -Id $app.Id -Force
+      - name: Start the app on Linux
+        if: matrix.platform == 'linux'
+        working-directory: desktop
+        run: |
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          code=0
+          timeout 15 xvfb-run -a ./build/linux-unpacked/metaloot-desktop || code=$?
+          [ "$code" = 124 ] || { echo "Metaloot exited with $code"; exit 1; }
+      - run: gh release upload "v$VERSION" "build/Metaloot-$VERSION-${{ matrix.file }}" --clobber
+        working-directory: desktop
+
+  archives:
+    if: inputs.part == 'archives'
+    name: mac-${{ matrix.arch }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - run: |
+          name="Metaloot-$VERSION-mac-${{ matrix.arch }}"
+          gh release download "v$VERSION" --pattern "$name.dmg"
+          codesign --verify --verbose=2 "$name.dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint volume "$name.dmg"
+          ditto volume/Metaloot.app Metaloot.app
+          hdiutil detach volume
+          # Apple's ticket for the disk image also covers the app inside it.
+          xcrun stapler staple Metaloot.app
+          codesign --verify --strict --deep Metaloot.app
+          ditto -c -k --keepParent Metaloot.app "$name.zip"
+          gh release upload "v$VERSION" "$name.zip" --clobber
