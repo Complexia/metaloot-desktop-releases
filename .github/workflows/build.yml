@@ -1,22 +1,16 @@
 # Build machines for Metaloot Desktop, started by `bun run release build` in the Metaloot
 # repository. Downloads live on https://downloads.metaloot.app (the metaloot-builds R2 bucket).
 #
-# apps      builds the Windows and Linux apps from a source archive that exists only during the run
-# archives  repacks the signed Mac apps from the uploaded disk images as update ZIPs
-#
-# There are no Apple credentials here. Uploaded files are not offered to anyone until the
-# website is promoted with their checksums.
+# Builds the Windows and Linux apps from a source archive that exists only during the run.
+# The Mac app is built, signed and uploaded elsewhere. There are no Apple credentials here.
+# Uploaded files are not offered to anyone until the website is promoted with their checksums.
 name: Build
-run-name: Build ${{ inputs.version }} ${{ inputs.part }} (${{ inputs.id }})
+run-name: Build ${{ inputs.version }} (${{ inputs.id }})
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        required: true
-      part:
-        type: choice
-        options: [apps, archives]
         required: true
       id:
         description: Finds this run and its source archive
@@ -35,7 +29,6 @@ defaults:
 
 jobs:
   apps:
-    if: inputs.part == 'apps'
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -107,46 +100,3 @@ jobs:
           . "$RUNNER_TEMP/r2.sh"
           store "build/Metaloot-$VERSION-${{ matrix.file }}" "v$VERSION/Metaloot-$VERSION-${{ matrix.file }}"
         working-directory: desktop
-
-  archives:
-    if: inputs.part == 'archives'
-    name: mac-${{ matrix.arch }}
-    runs-on: macos-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, x64]
-    steps:
-      - name: Set up R2
-        run: |
-          cat > "$RUNNER_TEMP/r2.sh" <<'SH'
-          r2() {
-            curl -sSf --retry 3 --aws-sigv4 aws:amz:auto:s3 -u "$R2_ACCESS_KEY_ID:$R2_SECRET_ACCESS_KEY" "$@"
-          }
-          fetch() { r2 -o "$2" "$R2_ENDPOINT/metaloot-builds/$1"; }
-          store() {
-            r2 -T "$1" -H "x-amz-content-sha256: UNSIGNED-PAYLOAD" \
-              -H "Content-MD5: $(openssl dgst -md5 -binary "$1" | base64)" \
-              -H "Content-Type: application/octet-stream" \
-              -H "Cache-Control: public, max-age=31536000, immutable" \
-              "$R2_ENDPOINT/metaloot-builds/$2"
-          }
-          SH
-      - env:
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-        run: |
-          . "$RUNNER_TEMP/r2.sh"
-          name="Metaloot-$VERSION-mac-${{ matrix.arch }}"
-          fetch "v$VERSION/$name.dmg" "$name.dmg"
-          codesign --verify --verbose=2 "$name.dmg"
-          hdiutil attach -nobrowse -readonly -mountpoint volume "$name.dmg"
-          ditto volume/Metaloot.app Metaloot.app
-          hdiutil detach volume
-          # Apple's ticket for the disk image also covers the app inside it.
-          xcrun stapler staple Metaloot.app
-          codesign --verify --strict --deep Metaloot.app
-          ditto -c -k --keepParent Metaloot.app "$name.zip"
-          store "$name.zip" "v$VERSION/$name.zip"
